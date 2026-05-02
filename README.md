@@ -1,8 +1,8 @@
 # go-ccs-sys — Central Control System / 中控系统
 
-A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via TCP or UDP, the system matches them against configured rules, and forwards to target devices. Hex data is sent as raw bytes; plain-text data is JSON-wrapped. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
+A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via TCP or UDP, the system matches them against configured rules, and forwards raw bytes to target devices. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
 
-轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 TCP/UDP 发送指令，系统根据配置规则进行匹配，并转发至目标设备。十六进制数据以原始字节发送，纯文本以 JSON 封装发送。支持一键场景触发（可配置延迟）和网络唤醒。
+轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 TCP/UDP 发送指令，系统根据配置规则进行匹配，并将原始字节转发至目标设备。支持一键场景触发（可配置延迟）和网络唤醒。
 
 ---
 
@@ -12,12 +12,9 @@ A lightweight relay/forwarding hub written in Go (zero external dependencies). C
 Client (TCP/UDP) ──→ ccsd (:7789/:7788) ──→ Target Device (TCP/UDP)
                            │
                     config.json (hot-reload)
-                           │
-                    ccsctl (start/stop/reload/status)
 ```
 
 - **ccsd** — daemon: listens on TCP+UDP, matches incoming data against rules/scenes, forwards to targets; interactive console when launched in a real terminal.
-- **ccsctl** — CLI tool: start, stop, reload, and status commands via signals (Unix/Mac) or console (Windows).
 - **config.json** — JSON configuration file (auto-created on first run).
 
 ---
@@ -26,53 +23,28 @@ Client (TCP/UDP) ──→ ccsd (:7789/:7788) ──→ Target Device (TCP/UDP)
 
 ```bash
 # Build / 编译
-go build -o ccsd  ./cmd/ccsd
-go build -o ccsctl ./cmd/ccsctl
+go build -o build/ccsd ./cmd/ccsd
 
-# Start daemon / 启动守护进程
-./ccsctl start -c config.json
-
-# Check status / 查看状态
-./ccsctl status
-
-# Reload config / 热重载配置
-./ccsctl reload
-
-# Stop daemon / 停止守护进程
-./ccsctl stop
+# Run / 运行
+./build/ccsd
 ```
 
-Or double-click `ccsd` directly — it auto-creates a default `config.json` and opens an interactive console.
+On first run, a default `config.json` is created automatically. Double-click `ccsd` to launch with interactive console.
 
-也可以直接双击 `ccsd` —— 会自动创建默认 `config.json` 并打开交互控制台。
+首次运行会自动创建默认 `config.json`。双击 `ccsd` 即可启动并打开交互控制台。
 
 ---
 
 ## Build / 编译
 
 ```bash
-go build -o ccsd  ./cmd/ccsd
-go build -o ccsctl ./cmd/ccsctl
-```
+# Local build / 本地编译
+go build -o build/ccsd ./cmd/ccsd
 
-### Cross-compile / 交叉编译
-
-```bash
-# macOS Intel
-GOOS=darwin GOARCH=amd64 go build -o ccsd_darwin_amd64  ./cmd/ccsd
-GOOS=darwin GOARCH=amd64 go build -o ccsctl_darwin_amd64 ./cmd/ccsctl
-
-# macOS Apple Silicon
-GOOS=darwin GOARCH=arm64 go build -o ccsd_darwin_arm64  ./cmd/ccsd
-GOOS=darwin GOARCH=arm64 go build -o ccsctl_darwin_arm64 ./cmd/ccsctl
-
-# Windows 64-bit
-GOOS=windows GOARCH=amd64 go build -o ccsd.exe  ./cmd/ccsd
-GOOS=windows GOARCH=amd64 go build -o ccsctl.exe ./cmd/ccsctl
-
-# Linux 64-bit
-GOOS=linux GOARCH=amd64 go build -o ccsd_linux  ./cmd/ccsd
-GOOS=linux GOARCH=amd64 go build -o ccsctl_linux ./cmd/ccsctl
+# Cross-compile / 交叉编译
+GOOS=darwin  GOARCH=arm64  go build -o build/ccsd_darwin_arm64   ./cmd/ccsd
+GOOS=windows GOARCH=amd64  go build -o build/ccsd_windows_amd64.exe ./cmd/ccsd
+GOOS=linux   GOARCH=amd64  go build -o build/ccsd_linux_amd64    ./cmd/ccsd
 ```
 
 ---
@@ -108,17 +80,9 @@ Each rule defines: when incoming data matches `match`, forward `data` to the tar
 | `port` | int (1–65535) | **yes** | Target device port / 目标设备端口 |
 | `data` | string | **yes** | Data to forward / 转发数据内容 |
 
-**Hex data (`hex:` prefix):** Raw bytes are sent directly — no JSON wrapping. Use this for projectors, serial devices, and other hardware that expects pure binary commands.
+All data is sent as raw bytes. The `data` field supports both plain text (UTF-8) and hex encoding (`hex:` prefix).
 
-**十六进制数据 (`hex:` 前缀)：** 直接发送原始字节，无 JSON 封装。适用于投影仪、串口设备等需要纯二进制命令的硬件。
-
-**Plain text data:** Wrapped in JSON and sent to the target:
-
-**纯文本数据：** 以 JSON 格式封装后发送到目标设备：
-
-```json
-{"data":"power_on", "from":"192.168.1.50:12345", "target":"192.168.1.100:8899"}
-```
+所有数据均以原始字节发送。`data` 字段支持纯文本（UTF-8）和十六进制编码（`hex:` 前缀）。
 
 ### `scenes` — Scene Triggers / 场景触发器
 
@@ -240,27 +204,17 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
 
 This config:
 - Listens on TCP 7789 and UDP 7788 / 监听 TCP 7789 和 UDP 7788
-- Rule 1: on `proj_on`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899` (hex data → no JSON wrapping)
-- Rule 2: on `power_on`, forwards `{"data":"hello",...}` via UDP to `192.168.1.101:6000` (text data → JSON wrapping)
+- Rule 1: on `proj_on`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899`
+- Rule 2: on `power_on`, sends plain text `hello` via UDP to `192.168.1.101:6000`
 - Scene 1: on `WAKEUP` — wakes two PCs, waits 10s, sends TCP command, then UDP notification
 
 ---
 
-## ccsctl Commands / ccsctl 命令
+## ccsctl (optional) / ccsctl（可选）
 
-| Command | Unix/Mac | Windows |
-|---------|----------|---------|
-| `start -c config.json` | Fork ccsd in background (Setsid) / 后台启动 | Fork ccsd in background / 后台启动 |
-| `status` | Signal 0 probe / 信号 0 探活 | PID file check / 检查 PID 文件 |
-| `reload` | SIGHUP → hot reload / 热重载 | Unsupported — use console / 请使用控制台 |
-| `stop` | SIGTERM → graceful shutdown / 优雅关闭 | Unsupported — use console / 请使用控制台 |
+A CLI management tool for background start/stop/reload via signals (Unix/Mac). Not required for normal use — double-click ccsd or use the interactive console instead.
 
-### ccsctl Flags / 参数
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `-c` | `<exe_dir>/config.json` | Config file path / 配置文件路径 |
-| `-p` | `<exe_dir>/ccsd.pid` | PID file path / PID 文件路径 |
+命令行管理工具，通过信号进行后台启停和重载（Unix/Mac）。日常使用不需要 —— 直接双击 ccsd 或使用交互控制台即可。
 
 ---
 
@@ -301,7 +255,11 @@ ccs>
 
 ## Logs / 日志
 
-Log file: `<exe_dir>/ccsd.log`
+Log directory: `<exe_dir>/log/` (override with `-l` flag / 可用 `-l` 参数指定)
+
+Daily log files: `ccsd-2026-05-02.log`, auto-cleaned after 1 month.
+
+日志目录：`<exe_dir>/log/`，每天一个日志文件如 `ccsd-2026-05-02.log`，超一个月自动清理。
 
 | Level | Destination | Content |
 |-------|-------------|---------|
@@ -323,9 +281,9 @@ Each incoming message is compared against all rules and scenes. Matching is plai
 每条收到的消息会与所有规则和场景进行比对。匹配仅支持纯文本——传入字节直接与 `match` 字符串的 UTF-8 字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
 
 ### 3. Forward (Rule) / 转发（规则）
-If the rule's `data` has a `hex:` prefix, the decoded raw bytes are sent directly (no JSON). This is for hardware like projectors that expect pure binary commands. If the `data` is plain text, it is JSON-wrapped (`{"data":"...","from":"...","target":"..."}`) and sent to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.
+Data is decoded (plain text or `hex:` prefix) and sent as raw bytes to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.
 
-如果规则的 `data` 带 `hex:` 前缀，解码后的原始字节直接发送（无 JSON），适用于投影仪等需要纯二进制命令的硬件。如果 `data` 是纯文本，则以 JSON 封装通过 TCP/UDP 发送。TCP 连接通过 `sync.Map` 池化，复用前以零字节写检测连接健康状态。
+数据解码后（纯文本或 `hex:` 前缀）以原始字节通过 TCP/UDP 发送到目标。TCP 连接通过 `sync.Map` 池化，复用前以零字节写检测连接健康状态。
 
 ### 4. Scene Execution / 场景执行
 Scene steps run sequentially in a goroutine. Each step type executes:
@@ -348,9 +306,9 @@ Config is stored in `atomic.Value`. On SIGHUP (or `reload` console command), the
 配置存储在 `atomic.Value` 中。收到 SIGHUP（或控制台 `reload` 命令）时，重新解析配置文件并原子替换。不会断开已有连接。
 
 ### 6. Shutdown / 关闭
-SIGINT/SIGTERM triggers graceful shutdown: stop accepting new connections, drain the receive channel, close all pooled TCP connections, wait for goroutines.
+SIGINT/SIGTERM, console `stop` command, or closing the terminal window all trigger graceful shutdown: stop accepting new connections, drain the receive channel, close all pooled TCP connections, wait for goroutines.
 
-SIGINT/SIGTERM 触发优雅关闭：停止接受新连接、排空接收通道、关闭所有池化 TCP 连接、等待 goroutine 退出。
+SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅关闭：停止接受新连接、排空接收通道、关闭所有池化 TCP 连接、等待 goroutine 退出。
 
 ---
 

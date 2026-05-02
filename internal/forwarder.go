@@ -2,69 +2,35 @@ package internal
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net"
-	"strings"
 	"sync"
 	"time"
 )
 
-// ForwardPayload is the JSON structure sent to target devices.
-type ForwardPayload struct {
-	Data   string `json:"data"`
-	From   string `json:"from"`
-	Target string `json:"target"`
-}
-
 // Forwarder manages TCP connection pooling and sending.
 type Forwarder struct {
-	pool  sync.Map // "ip:port" → *net.TCPConn
-	wg    sync.WaitGroup
+	pool sync.Map // "ip:port" → *net.TCPConn
+	wg   sync.WaitGroup
 }
 
 func NewForwarder() *Forwarder {
 	return &Forwarder{}
 }
 
-// Forward sends a rule's data to its target.
-// It wraps the data as JSON and sends via TCP or UDP.
+// Forward sends a rule's data to its target as raw bytes.
 func (f *Forwarder) Forward(rule Rule, srcAddr string) error {
 	dataBytes, err := DecodeString(rule.Data)
 	if err != nil {
 		return fmt.Errorf("decode data: %w", err)
 	}
 
-	// Hex data: send raw bytes (projectors, serial devices, etc.)
-	if strings.HasPrefix(rule.Data, "hex:") {
-		switch rule.Type {
-		case "tcp":
-			return f.SendTCP(rule.IP, rule.Port, dataBytes)
-		case "udp":
-			return f.SendUDP(rule.IP, rule.Port, dataBytes)
-		default:
-			return fmt.Errorf("unknown protocol: %s", rule.Type)
-		}
-	}
-
-	// Plain text: wrap in JSON
-	payload := ForwardPayload{
-		Data:   string(dataBytes),
-		From:   srcAddr,
-		Target: fmt.Sprintf("%s:%d", rule.IP, rule.Port),
-	}
-
-	jsonBytes, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal json: %w", err)
-	}
-
 	switch rule.Type {
 	case "tcp":
-		return f.tcpSend(rule.IP, rule.Port, jsonBytes)
+		return f.SendTCP(rule.IP, rule.Port, dataBytes)
 	case "udp":
-		return f.udpSend(rule.IP, rule.Port, jsonBytes)
+		return f.SendUDP(rule.IP, rule.Port, dataBytes)
 	default:
 		return fmt.Errorf("unknown protocol: %s", rule.Type)
 	}
@@ -111,14 +77,6 @@ func (f *Forwarder) SendUDP(ip string, port int, data []byte) error {
 	return nil
 }
 
-func (f *Forwarder) tcpSend(ip string, port int, data []byte) error {
-	return f.SendTCP(ip, port, data)
-}
-
-func (f *Forwarder) udpSend(ip string, port int, data []byte) error {
-	return f.SendUDP(ip, port, data)
-}
-
 func (f *Forwarder) getOrDial(addr string) (*net.TCPConn, error) {
 	if conn, ok := f.pool.Load(addr); ok {
 		tcpConn := conn.(*net.TCPConn)
@@ -156,7 +114,7 @@ func (f *Forwarder) Drain() {
 
 // RunScene executes a scene's steps sequentially.
 // Each step that fails is logged, but execution continues.
-func RunScene(ctx context.Context, fwd *Forwarder, scene Scene, srcAddr string, logger *log.Logger) {
+func RunScene(ctx context.Context, fwd *Forwarder, scene Scene, logger *log.Logger) {
 	for i, step := range scene.Steps {
 		select {
 		case <-ctx.Done():

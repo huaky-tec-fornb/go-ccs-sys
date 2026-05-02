@@ -40,7 +40,7 @@ func main() {
 
 	configPath := flag.String("c", "", "path to config file")
 	pidFile := flag.String("p", "", "path to PID file")
-	logPath := flag.String("l", "", "path to log file")
+	logDir := flag.String("l", "", "path to log directory")
 	flag.Parse()
 
 	exeDir := exeDir()
@@ -50,20 +50,20 @@ func main() {
 	if *pidFile == "" {
 		*pidFile = filepath.Join(exeDir, "ccsd.pid")
 	}
-	if *logPath == "" {
-		*logPath = filepath.Join(exeDir, "ccsd.log")
+	if *logDir == "" {
+		*logDir = filepath.Join(exeDir, "log")
 	}
 
 	configFilePath = *configPath
 
-	lf, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	dw, err := newDailyWriter(*logDir)
 	if err != nil {
-		fatalf("open log file %s: %v", *logPath, err)
+		fatalf("open log dir %s: %v", *logDir, err)
 	}
-	defer lf.Close()
+	defer dw.Close()
 
-	infoLog = log.New(io.MultiWriter(os.Stdout, lf), "", log.LstdFlags)
-	debugLog = log.New(lf, "", log.LstdFlags)
+	infoLog = log.New(io.MultiWriter(os.Stdout, dw), "", log.LstdFlags)
+	debugLog = log.New(dw, "", log.LstdFlags)
 
 	// Load or create config
 	cfg, err := internal.LoadConfig(*configPath)
@@ -179,6 +179,7 @@ func interactiveConsole(ctx context.Context, cancel context.CancelFunc) {
 	for {
 		fmt.Print("ccs> ")
 		if !scanner.Scan() {
+			cancel()
 			return
 		}
 		line := strings.TrimSpace(scanner.Text())
@@ -369,7 +370,7 @@ func handleMessage(ctx context.Context, fwd *internal.Forwarder, msg internal.Ra
 	for _, scene := range cfg.Scenes {
 		if internal.Match(msg.Data, scene.Match) {
 			infoLog.Printf("[SCENE] %q from %s [%s]", scene.Match, msg.SrcAddr, hexStr)
-			go internal.RunScene(ctx, fwd, scene, msg.SrcAddr, debugLog)
+			go internal.RunScene(ctx, fwd, scene, debugLog)
 		}
 	}
 }
@@ -418,4 +419,83 @@ func pauseBeforeExit() {
 		fmt.Print("\nPress Enter to exit...")
 		bufio.NewReader(os.Stdin).ReadString('\n')
 	}
+}
+
+// dailyWriter writes to date-stamped log files, rotating at midnight.
+type dailyWriter struct {
+	dir  string
+	mu   sync.Mutex
+	file *os.File
+	day  string
+}
+
+func newDailyWriter(dir string) (*dailyWriter, error) {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+	dw := &dailyWriter{dir: dir}
+	if err := dw.rotate(); err != nil {
+		return nil, err
+	}
+	return dw, nil
+}
+
+func (dw *dailyWriter) Write(p []byte) (int, error) {
+	dw.mu.Lock()
+	defer dw.mu.Unlock()
+
+	today := time.Now().Format("2006-01-02")
+	if today != dw.day {
+		if err := dw.rotate(); err != nil {
+			return 0, err
+		}
+	}
+	return dw.file.Write(p)
+}
+
+func (dw *dailyWriter) rotate() error {
+	if dw.file != nil {
+		dw.file.Close()
+	}
+	dw.day = time.Now().Format("2006-01-02")
+	name := fmt.Sprintf("ccsd-%s.log", dw.day)
+	f, err := os.OpenFile(filepath.Join(dw.dir, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return err
+	}
+	dw.file = f
+	go dw.cleanOldLogs()
+	return nil
+}
+
+func (dw *dailyWriter) cleanOldLogs() {
+	cutoff := time.Now().AddDate(0, -1, 0)
+	entries, err := os.ReadDir(dw.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(e.Name(), "ccsd-") || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		dateStr := strings.TrimPrefix(e.Name(), "ccsd-")
+		dateStr = strings.TrimSuffix(dateStr, ".log")
+		t, err := time.Parse("2006-01-02", dateStr)
+		if err != nil {
+			continue
+		}
+		if t.Before(cutoff) {
+			os.Remove(filepath.Join(dw.dir, e.Name()))
+		}
+	}
+}
+
+func (dw *dailyWriter) Close() error {
+	if dw.file != nil {
+		return dw.file.Close()
+	}
+	return nil
 }
