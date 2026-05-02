@@ -209,7 +209,7 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
   },
   "rules": [
     {
-      "match": "hex:FF0501",
+      "match": "proj_on",
       "type": "tcp",
       "ip": "192.168.1.100",
       "port": 8899,
@@ -225,7 +225,7 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
   ],
   "scenes": [
     {
-      "match": "hex:57414B455550",
+      "match": "WAKEUP",
       "steps": [
         {"type": "wol", "mac": "AA:BB:CC:DD:EE:FF"},
         {"type": "wol", "mac": "11:22:33:44:55:66"},
