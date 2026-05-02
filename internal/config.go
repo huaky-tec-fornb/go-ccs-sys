@@ -131,9 +131,6 @@ func (c *Config) Validate() error {
 		if r.Port <= 0 || r.Port > 65535 {
 			return fmt.Errorf("rules[%d]: port out of range", i)
 		}
-		if _, err := DecodeString(r.Match); err != nil {
-			return fmt.Errorf("rules[%d]: invalid match: %w", i, err)
-		}
 		if _, err := DecodeString(r.Data); err != nil {
 			return fmt.Errorf("rules[%d]: invalid data: %w", i, err)
 		}
@@ -141,9 +138,6 @@ func (c *Config) Validate() error {
 	for i, s := range c.Scenes {
 		if s.Match == "" {
 			return fmt.Errorf("scenes[%d]: match is required", i)
-		}
-		if _, err := DecodeString(s.Match); err != nil {
-			return fmt.Errorf("scenes[%d]: invalid match: %w", i, err)
 		}
 		if len(s.Steps) == 0 {
 			return fmt.Errorf("scenes[%d]: steps is empty", i)

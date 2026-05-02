@@ -102,7 +102,7 @@ Each rule defines: when incoming data matches `match`, forward `data` to the tar
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `match` | string | **yes** | Match pattern for incoming data / 匹配传入数据的模式 |
+| `match` | string | **yes** | Plain-text match (exact byte comparison, no hex) / 纯文本匹配（精确字节比对，不支持 hex） |
 | `type` | string | **yes** | `"tcp"` or `"udp"` / 转发协议 |
 | `ip` | string | **yes** | Target device IP / 目标设备 IP 地址 |
 | `port` | int (1–65535) | **yes** | Target device port / 目标设备端口 |
@@ -128,7 +128,7 @@ A scene executes multiple steps sequentially when the incoming data matches `mat
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `match` | string | **yes** | Match pattern for incoming data / 匹配传入数据的模式 |
+| `match` | string | **yes** | Plain-text match (exact byte comparison, no hex) / 纯文本匹配（精确字节比对，不支持 hex） |
 | `steps` | array | **yes** (≥1) | Ordered step list / 按序执行的步骤列表 |
 
 #### Scene `steps` — Step Types / 步骤类型
@@ -181,7 +181,11 @@ Raw bytes are sent (no JSON wrapping, stateless).
 
 ### Data String Format / 数据字符串格式
 
-The `match` and `data` fields support two formats / `match` 和 `data` 字段支持两种格式：
+The `match` field is **plain text only** — incoming bytes are compared directly against the UTF-8 bytes of the match string.
+
+`match` 字段**仅支持纯文本**——传入字节直接与 match 字符串的 UTF-8 字节进行比对。
+
+The `data` field supports two formats / `data` 字段支持两种格式：
 
 | Format | Example | Description |
 |--------|---------|-------------|
@@ -189,9 +193,9 @@ The `match` and `data` fields support two formats / `match` 和 `data` 字段支
 | Hex with prefix / 十六进制前缀 | `"hex:FF0501"` | Hex string, spaces optional / 十六进制字符串，空格可选 |
 | Hex with spaces / 带空格的十六进制 | `"hex:AA BB CC DD"` | Same as above, spaces ignored / 同上，空格会被忽略 |
 
-Matching is **exact byte comparison** (`bytes.Equal`). An incoming `0xFF 0x05 0x01` will only match `"hex:FF0501"`, not `"hex:FF05"`.
+Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of the `match` string. Only plain text is supported for matching.
 
-匹配方式为**精确字节比对**。收到 `0xFF 0x05 0x01` 只会匹配 `"hex:FF0501"`，不会匹配 `"hex:FF05"`。
+匹配方式为**精确字节比对**（`bytes.Equal`），与 `match` 字符串的 UTF-8 字节比对。match 仅支持纯文本。
 
 ---
 
@@ -236,9 +240,9 @@ Matching is **exact byte comparison** (`bytes.Equal`). An incoming `0xFF 0x05 0x
 
 This config:
 - Listens on TCP 7789 and UDP 7788 / 监听 TCP 7789 和 UDP 7788
-- Rule 1: on `FF 05 01`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899` (hex → no JSON)
-- Rule 2: on `power_on`, forwards `{"data":"hello",...}` via UDP to `192.168.1.101:6000` (text → JSON)
-- Scene 1: on `57 41 4B 45 55 50` ("WAKEUP") — wakes two PCs, waits 10s, sends TCP command, then UDP notification
+- Rule 1: on `proj_on`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899` (hex data → no JSON wrapping)
+- Rule 2: on `power_on`, forwards `{"data":"hello",...}` via UDP to `192.168.1.101:6000` (text data → JSON wrapping)
+- Scene 1: on `WAKEUP` — wakes two PCs, waits 10s, sends TCP command, then UDP notification
 
 ---
 
@@ -314,9 +318,9 @@ ccsd listens on configured TCP and UDP ports. Incoming data is read into a buffe
 ccsd 在配置的 TCP 和 UDP 端口上监听，收到的数据读入缓冲通道（容量 256）。
 
 ### 2. Match / 匹配
-Each incoming message is compared against all rules and scenes. Matching uses exact byte comparison (`bytes.Equal`). Both rules and scenes match independently — a single message can trigger multiple rules AND multiple scenes.
+Each incoming message is compared against all rules and scenes. Matching is plain-text only — incoming bytes are compared directly against the UTF-8 bytes of the `match` string (`bytes.Equal`). Both rules and scenes match independently — a single message can trigger multiple rules AND multiple scenes.
 
-每条收到的消息会与所有规则和场景进行比对。匹配使用精确字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
+每条收到的消息会与所有规则和场景进行比对。匹配仅支持纯文本——传入字节直接与 `match` 字符串的 UTF-8 字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
 
 ### 3. Forward (Rule) / 转发（规则）
 If the rule's `data` has a `hex:` prefix, the decoded raw bytes are sent directly (no JSON). This is for hardware like projectors that expect pure binary commands. If the `data` is plain text, it is JSON-wrapped (`{"data":"...","from":"...","target":"..."}`) and sent to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.

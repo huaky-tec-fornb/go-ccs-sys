@@ -2,11 +2,7 @@ package internal
 
 import "bytes"
 
-// Match checks if incoming bytes exactly equal the decoded match string.
+// Match checks if incoming bytes exactly equal the match string (plain text only).
 func Match(incoming []byte, matchStr string) bool {
-	want, err := DecodeString(matchStr)
-	if err != nil {
-		return false
-	}
-	return bytes.Equal(incoming, want)
+	return bytes.Equal(incoming, []byte(matchStr))
 }
