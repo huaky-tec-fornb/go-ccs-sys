@@ -1,0 +1,21 @@
+# Binaries
+/ccsd
+/ccsctl
+*.exe
+
+# Build output
+build/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime
+*.log
+*.pid
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
