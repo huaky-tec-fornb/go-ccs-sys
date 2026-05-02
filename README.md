@@ -1,8 +1,8 @@
 # go-ccs-sys — Central Control System / 中控系统
 
-A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via TCP or UDP, the system matches them against configured rules, and forwards JSON-wrapped commands to target devices. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
+A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via TCP or UDP, the system matches them against configured rules, and forwards to target devices. Hex data is sent as raw bytes; plain-text data is JSON-wrapped. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
 
-轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 TCP/UDP 发送指令，系统根据配置规则进行匹配，并将 JSON 封装后的指令转发至目标设备。支持一键场景触发（可配置延迟）和网络唤醒。
+轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 TCP/UDP 发送指令，系统根据配置规则进行匹配，并转发至目标设备。十六进制数据以原始字节发送，纯文本以 JSON 封装发送。支持一键场景触发（可配置延迟）和网络唤醒。
 
 ---
 
@@ -108,12 +108,16 @@ Each rule defines: when incoming data matches `match`, forward `data` to the tar
 | `port` | int (1–65535) | **yes** | Target device port / 目标设备端口 |
 | `data` | string | **yes** | Data to forward / 转发数据内容 |
 
-Forwarded data is wrapped in JSON and sent to the target:
+**Hex data (`hex:` prefix):** Raw bytes are sent directly — no JSON wrapping. Use this for projectors, serial devices, and other hardware that expects pure binary commands.
 
-转发数据以 JSON 格式封装后发送到目标设备：
+**十六进制数据 (`hex:` 前缀)：** 直接发送原始字节，无 JSON 封装。适用于投影仪、串口设备等需要纯二进制命令的硬件。
+
+**Plain text data:** Wrapped in JSON and sent to the target:
+
+**纯文本数据：** 以 JSON 格式封装后发送到目标设备：
 
 ```json
-{"data":"...", "from":"192.168.1.50:12345", "target":"192.168.1.100:8899"}
+{"data":"power_on", "from":"192.168.1.50:12345", "target":"192.168.1.100:8899"}
 ```
 
 ### `scenes` — Scene Triggers / 场景触发器
@@ -232,8 +236,8 @@ Matching is **exact byte comparison** (`bytes.Equal`). An incoming `0xFF 0x05 0x
 
 This config:
 - Listens on TCP 7789 and UDP 7788 / 监听 TCP 7789 和 UDP 7788
-- Rule 1: on `FF 05 01`, forwards `AA 02 01` via TCP to `192.168.1.100:8899`
-- Rule 2: on `power_on`, forwards `hello` via UDP to `192.168.1.101:6000`
+- Rule 1: on `FF 05 01`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899` (hex → no JSON)
+- Rule 2: on `power_on`, forwards `{"data":"hello",...}` via UDP to `192.168.1.101:6000` (text → JSON)
 - Scene 1: on `57 41 4B 45 55 50` ("WAKEUP") — wakes two PCs, waits 10s, sends TCP command, then UDP notification
 
 ---
@@ -315,9 +319,9 @@ Each incoming message is compared against all rules and scenes. Matching uses ex
 每条收到的消息会与所有规则和场景进行比对。匹配使用精确字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
 
 ### 3. Forward (Rule) / 转发（规则）
-Matching rule data is JSON-wrapped (`{"data":"...","from":"...","target":"..."}`) and sent to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.
+If the rule's `data` has a `hex:` prefix, the decoded raw bytes are sent directly (no JSON). This is for hardware like projectors that expect pure binary commands. If the `data` is plain text, it is JSON-wrapped (`{"data":"...","from":"...","target":"..."}`) and sent to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.
 
-匹配到的规则数据会以 JSON 封装后通过 TCP/UDP 发送到目标。TCP 连接通过 `sync.Map` 池化，复用前以零字节写检测连接健康状态。
+如果规则的 `data` 带 `hex:` 前缀，解码后的原始字节直接发送（无 JSON），适用于投影仪等需要纯二进制命令的硬件。如果 `data` 是纯文本，则以 JSON 封装通过 TCP/UDP 发送。TCP 连接通过 `sync.Map` 池化，复用前以零字节写检测连接健康状态。
 
 ### 4. Scene Execution / 场景执行
 Scene steps run sequentially in a goroutine. Each step type executes:

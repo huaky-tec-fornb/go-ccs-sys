@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -35,6 +36,19 @@ func (f *Forwarder) Forward(rule Rule, srcAddr string) error {
 		return fmt.Errorf("decode data: %w", err)
 	}
 
+	// Hex data: send raw bytes (projectors, serial devices, etc.)
+	if strings.HasPrefix(rule.Data, "hex:") {
+		switch rule.Type {
+		case "tcp":
+			return f.SendTCP(rule.IP, rule.Port, dataBytes)
+		case "udp":
+			return f.SendUDP(rule.IP, rule.Port, dataBytes)
+		default:
+			return fmt.Errorf("unknown protocol: %s", rule.Type)
+		}
+	}
+
+	// Plain text: wrap in JSON
 	payload := ForwardPayload{
 		Data:   string(dataBytes),
 		From:   srcAddr,
