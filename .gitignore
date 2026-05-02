@@ -3,8 +3,9 @@
 /ccsctl
 *.exe
 
-# Build output
-build/
+# Build output (keep binaries)
+build/*
+!build/ccsd_*
 
 # OS
 .DS_Store
