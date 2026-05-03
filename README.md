@@ -1,20 +1,20 @@
 # go-ccs-sys — Central Control System / 中控系统
 
-A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via TCP or UDP, the system matches them against configured rules, and forwards raw bytes to target devices. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
+A lightweight relay/forwarding hub written in Go (zero external dependencies). Clients send commands via UDP, the system matches them against configured rules, and forwards raw bytes to target devices via TCP or UDP. Supports one-key scene triggers with configurable delays and Wake-on-LAN.
 
-轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 TCP/UDP 发送指令，系统根据配置规则进行匹配，并将原始字节转发至目标设备。支持一键场景触发（可配置延迟）和网络唤醒。
+轻量级 Go 语言中控转发系统（零外部依赖）。客户端通过 UDP 发送指令，系统根据配置规则进行匹配，并将原始字节通过 TCP/UDP 转发至目标设备。支持一键场景触发（可配置延迟）和网络唤醒。
 
 ---
 
 ## Architecture / 架构
 
 ```
-Client (TCP/UDP) ──→ ccsd (:7789/:7788) ──→ Target Device (TCP/UDP)
-                           │
-                    config.json (hot-reload)
+Client (UDP) ──→ ccsd (:7788) ──→ Target Device (TCP/UDP)
+                       │
+                config.json (hot-reload)
 ```
 
-- **ccsd** — daemon: listens on TCP+UDP, matches incoming data against rules/scenes, forwards to targets; interactive console when launched in a real terminal.
+- **ccsd** — daemon: listens on UDP, matches incoming data against rules/scenes, forwards to targets (TCP/UDP); interactive console when launched in a real terminal.
 - **config.json** — JSON configuration file (auto-created on first run).
 
 ---
@@ -61,9 +61,13 @@ GOOS=linux   GOARCH=amd64  go build -o build/ccsd_linux_amd64    ./cmd/ccsd
 
 ### `listen` — Local Listen Ports / 本地监听端口
 
+ccsd listens on UDP only for incoming commands. The `tcp_port` field is kept for backward compatibility but no longer used for inbound listening.
+
+ccsd 仅通过 UDP 监听接收指令。`tcp_port` 字段保留用于向后兼容，但不再用于入站监听。
+
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `tcp_port` | int (1–65535) | no | 7789 | TCP listen port / TCP 监听端口 |
+| `tcp_port` | int (1–65535) | no | 7789 | (deprecated) 已弃用 |
 | `udp_port` | int (1–65535) | no | 7788 | UDP listen port / UDP 监听端口 |
 
 ### `rules` — Forwarding Rules / 转发规则
@@ -203,7 +207,7 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
 ```
 
 This config:
-- Listens on TCP 7789 and UDP 7788 / 监听 TCP 7789 和 UDP 7788
+- Listens on UDP 7788 / 监听 UDP 7788
 - Rule 1: on `proj_on`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899`
 - Rule 2: on `power_on`, sends plain text `hello` via UDP to `192.168.1.101:6000`
 - Scene 1: on `WAKEUP` — wakes two PCs, waits 10s, sends TCP command, then UDP notification
@@ -228,7 +232,7 @@ When ccsd is launched in a real terminal (double-click or `./ccsd`), it opens an
   +------------------------------------+
   |      CCS  Central Control          |
   +------------------------------------+
-  |  TCP:7789    UDP:7788              |
+  |  UDP:7788                          |
   |  Rules:2     Scenes:1              |
   |  PID: 12345                        |
   +------------------------------------+
@@ -271,9 +275,9 @@ Daily log files: `ccsd-2026-05-02.log`, auto-cleaned after 1 month.
 ## How It Works / 工作原理
 
 ### 1. Receive / 接收
-ccsd listens on configured TCP and UDP ports. Incoming data is read into a buffered channel (capacity 256).
+ccsd listens on the configured UDP port. Incoming data is read into a buffered channel (capacity 256).
 
-ccsd 在配置的 TCP 和 UDP 端口上监听，收到的数据读入缓冲通道（容量 256）。
+ccsd 在配置的 UDP 端口上监听，收到的数据读入缓冲通道（容量 256）。
 
 ### 2. Match / 匹配
 Each incoming message is compared against all rules and scenes. Matching is plain-text only — incoming bytes are compared directly against the UTF-8 bytes of the `match` string (`bytes.Equal`). Both rules and scenes match independently — a single message can trigger multiple rules AND multiple scenes.
@@ -281,9 +285,15 @@ Each incoming message is compared against all rules and scenes. Matching is plai
 每条收到的消息会与所有规则和场景进行比对。匹配仅支持纯文本——传入字节直接与 `match` 字符串的 UTF-8 字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
 
 ### 3. Forward (Rule) / 转发（规则）
-Data is decoded (plain text or `hex:` prefix) and sent as raw bytes to the target via TCP or UDP. TCP connections are pooled (`sync.Map`) and tested with zero-byte writes before reuse.
+Data is decoded (plain text or `hex:` prefix) and sent as raw bytes to the target via TCP or UDP.
 
-数据解码后（纯文本或 `hex:` 前缀）以原始字节通过 TCP/UDP 发送到目标。TCP 连接通过 `sync.Map` 池化，复用前以零字节写检测连接健康状态。
+数据解码后（纯文本或 `hex:` 前缀）以原始字节通过 TCP/UDP 发送到目标。
+
+- **TCP**: connections are pooled (`sync.Map` + mutex), tested with non-blocking reads before reuse, and protected by TCP KeepAlive (30s). On write failure, the bad connection is discarded and a fresh one is dialed for retry.
+  TCP 连接池化（`sync.Map` + 互斥锁），复用前通过非阻塞 read 检测健康状态，并启用了 TCP KeepAlive（30 秒）。写入失败时丢弃坏连接并重新拨号重试。
+
+- **UDP**: stateless send with up to 3 retries (100ms apart) on dial or write failure.
+  无状态发送，拨号或写入失败时最多重试 3 次（间隔 100ms）。
 
 ### 4. Scene Execution / 场景执行
 Scene steps run sequentially in a goroutine. Each step type executes:
@@ -306,9 +316,9 @@ Config is stored in `atomic.Value`. On SIGHUP (or `reload` console command), the
 配置存储在 `atomic.Value` 中。收到 SIGHUP（或控制台 `reload` 命令）时，重新解析配置文件并原子替换。不会断开已有连接。
 
 ### 6. Shutdown / 关闭
-SIGINT/SIGTERM, console `stop` command, or closing the terminal window all trigger graceful shutdown: stop accepting new connections, drain the receive channel, close all pooled TCP connections, wait for goroutines.
+SIGINT/SIGTERM, console `stop` command, or closing the terminal window all trigger graceful shutdown: close the UDP listener, drain the receive channel, close all pooled TCP connections, wait for goroutines.
 
-SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅关闭：停止接受新连接、排空接收通道、关闭所有池化 TCP 连接、等待 goroutine 退出。
+SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅关闭：关闭 UDP 监听器、排空接收通道、关闭所有池化 TCP 连接、等待 goroutine 退出。
 
 ---
 

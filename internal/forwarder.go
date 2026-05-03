@@ -3,16 +3,18 @@ package internal
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 )
 
 // Forwarder manages TCP connection pooling and sending.
 type Forwarder struct {
-	pool sync.Map // "ip:port" → *net.TCPConn
-	wg   sync.WaitGroup
+	pool sync.Map  // "ip:port" → *net.TCPConn
+	mu   sync.Mutex
 }
 
 func NewForwarder() *Forwarder {
@@ -63,21 +65,33 @@ func (f *Forwarder) SendTCP(ip string, port int, data []byte) error {
 
 // SendUDP sends raw bytes via UDP (no JSON wrap, for scene steps).
 func (f *Forwarder) SendUDP(ip string, port int, data []byte) error {
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	conn, err := net.DialTimeout("udp", addr, 5*time.Second)
-	if err != nil {
-		return fmt.Errorf("dial udp: %w", err)
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		conn, err := net.DialTimeout("udp", addr, 5*time.Second)
+		if err != nil {
+			lastErr = fmt.Errorf("dial udp: %w", err)
+			continue
+		}
+		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, err = conn.Write(data)
+		conn.Close()
+		if err != nil {
+			lastErr = fmt.Errorf("udp write: %w", err)
+			continue
+		}
+		return nil
 	}
-	defer conn.Close()
-
-	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if _, err := conn.Write(data); err != nil {
-		return fmt.Errorf("udp write: %w", err)
-	}
-	return nil
+	return lastErr
 }
 
 func (f *Forwarder) getOrDial(addr string) (*net.TCPConn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
 	if conn, ok := f.pool.Load(addr); ok {
 		tcpConn := conn.(*net.TCPConn)
 		if connHealthy(tcpConn) {
@@ -92,15 +106,27 @@ func (f *Forwarder) getOrDial(addr string) (*net.TCPConn, error) {
 		return nil, fmt.Errorf("dial tcp %s: %w", addr, err)
 	}
 	conn := tcpConn.(*net.TCPConn)
+	conn.SetKeepAlive(true)
+	conn.SetKeepAlivePeriod(30 * time.Second)
 	f.pool.Store(addr, conn)
 	return conn, nil
 }
 
-// connHealthy checks if a TCP connection is alive via zero-byte write.
+// connHealthy checks if a TCP connection is alive via non-blocking read.
 func connHealthy(conn *net.TCPConn) bool {
-	conn.SetWriteDeadline(time.Now().Add(1 * time.Second))
-	_, err := conn.Write([]byte{})
-	return err == nil
+	conn.SetReadDeadline(time.Now())
+	var b [1]byte
+	_, err := conn.Read(b[:])
+	if err == nil {
+		return true
+	}
+	if err == io.EOF {
+		return false
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return true
+	}
+	return false
 }
 
 // Drain closes all pooled TCP connections.

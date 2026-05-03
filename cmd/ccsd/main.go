@@ -83,11 +83,11 @@ func main() {
 	internal.SetConfig(cfg)
 	debugLog.Printf("config: %d rules, %d scenes", len(cfg.Rules), len(cfg.Scenes))
 
-	localIP, err := detectLocalIP()
-	if err != nil {
-		fatalf("[FATAL] detect local ip: %v", err)
+	if localIP, err := detectLocalIP(); err != nil {
+		infoLog.Printf("[WARN] detect local ip: %v", err)
+	} else {
+		debugLog.Printf("local IP: %s", localIP)
 	}
-	debugLog.Printf("local IP: %s", localIP)
 
 	if err := os.WriteFile(*pidFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644); err != nil {
 		fatalf("[FATAL] write pid file: %v", err)
@@ -99,15 +99,6 @@ func main() {
 
 	fwd := internal.NewForwarder()
 	recvCh := make(chan internal.RawMessage, 256)
-
-	tcpAddr := fmt.Sprintf(":%d", cfg.Listen.TCPPort)
-	tcpLn, err := net.Listen("tcp", tcpAddr)
-	if err != nil {
-		fatalf("[FATAL] tcp listen %s: %v", tcpAddr, err)
-	}
-	debugLog.Printf("TCP :%d", cfg.Listen.TCPPort)
-	wg.Add(1)
-	go tcpAcceptLoop(ctx, &wg, tcpLn, recvCh)
 
 	udpAddr := fmt.Sprintf(":%d", cfg.Listen.UDPPort)
 	udpConn, err := net.ListenPacket("udp", udpAddr)
@@ -124,8 +115,8 @@ func main() {
 		dispatchLoop(ctx, fwd, recvCh)
 	}()
 
-	infoLog.Printf("[STARTED] pid:%d  TCP:%d  UDP:%d  config:%s",
-		os.Getpid(), cfg.Listen.TCPPort, cfg.Listen.UDPPort, *configPath)
+	infoLog.Printf("[STARTED] pid:%d  UDP:%d  config:%s",
+		os.Getpid(), cfg.Listen.UDPPort, *configPath)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -162,7 +153,6 @@ func main() {
 	}
 
 	cancel()
-	tcpLn.Close()
 	udpConn.Close()
 	close(recvCh)
 	wg.Wait()
@@ -234,7 +224,7 @@ func printBanner() {
 	fmt.Println("  +------------------------------------+")
 	fmt.Println("  |      CCS  Central Control          |")
 	fmt.Println("  +------------------------------------+")
-	fmt.Printf("  |  TCP:%-4d   UDP:%-4d              |\n", cfg.Listen.TCPPort, cfg.Listen.UDPPort)
+	fmt.Printf("  |  UDP:%-4d                         |\n", cfg.Listen.UDPPort)
 	fmt.Printf("  |  Rules:%-4d  Scenes:%-4d           |\n", len(cfg.Rules), len(cfg.Scenes))
 	fmt.Printf("  |  PID: %-5d                        |\n", os.Getpid())
 	fmt.Println("  +------------------------------------+")
@@ -252,7 +242,7 @@ func printHelp() {
 	fmt.Println()
 }
 
-// --- TCP / UDP / Dispatch ---
+// --- UDP / Dispatch ---
 
 func dispatchLoop(ctx context.Context, fwd *internal.Forwarder, recvCh <-chan internal.RawMessage) {
 	for {
@@ -264,58 +254,6 @@ func dispatchLoop(ctx context.Context, fwd *internal.Forwarder, recvCh <-chan in
 				return
 			}
 			handleMessage(ctx, fwd, msg)
-		}
-	}
-}
-
-func tcpAcceptLoop(ctx context.Context, wg *sync.WaitGroup, ln net.Listener, recvCh chan<- internal.RawMessage) {
-	defer wg.Done()
-	defer ln.Close()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-				if ne, ok := err.(net.Error); ok && ne.Timeout() {
-					continue
-				}
-				debugLog.Printf("tcp accept: %v", err)
-				continue
-			}
-		}
-		wg.Add(1)
-		go tcpReadLoop(ctx, wg, conn, recvCh)
-	}
-}
-
-func tcpReadLoop(ctx context.Context, wg *sync.WaitGroup, conn net.Conn, recvCh chan<- internal.RawMessage) {
-	defer wg.Done()
-	defer conn.Close()
-	srcAddr := conn.RemoteAddr().String()
-	buf := make([]byte, 4096)
-	for {
-		conn.SetReadDeadline(deadline(ctx))
-		n, err := conn.Read(buf)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
-			}
-			debugLog.Printf("tcp read %s: %v", srcAddr, err)
-			return
-		}
-		if n > 0 {
-			data := make([]byte, n)
-			copy(data, buf[:n])
-			select {
-			case recvCh <- internal.RawMessage{Data: data, SrcAddr: srcAddr}:
-			case <-ctx.Done():
-				return
-			}
 		}
 	}
 }
