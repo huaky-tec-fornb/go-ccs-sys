@@ -214,14 +214,6 @@ This config:
 
 ---
 
-## ccsctl (optional) / ccsctl（可选）
-
-A CLI management tool for background start/stop/reload via signals (Unix/Mac). Not required for normal use — double-click ccsd or use the interactive console instead.
-
-命令行管理工具，通过信号进行后台启停和重载（Unix/Mac）。日常使用不需要 —— 直接双击 ccsd 或使用交互控制台即可。
-
----
-
 ## Interactive Console / 交互控制台
 
 When ccsd is launched in a real terminal (double-click or `./ccsd`), it opens an interactive console:
@@ -325,12 +317,9 @@ SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅�
 ## Platform Notes / 平台说明
 
 ### macOS / Linux
-- ccsctl uses signals: SIGTERM (stop), SIGHUP (reload), signal 0 (status probe)
-- ccsd started via ccsctl uses `Setsid` to detach from the terminal
 - TTY detection via `TIOCGETA` (macOS) / `TCGETS` (Linux) ioctl
 
 ### Windows
-- ccsctl `stop`/`reload` are unsupported — use the interactive console instead
 - Double-click `ccsd.exe` to launch with interactive console
 - TTY detection via `ModeCharDevice`
 - On fatal errors, pauses for Enter before exit (so the user can read the message)
@@ -347,10 +336,6 @@ go-ccs-sys/
 │   │   ├── term_darwin.go       # macOS TTY detection
 │   │   ├── term_linux.go        # Linux TTY detection
 │   │   └── term_windows.go      # Windows TTY detection
-│   └── ccsctl/
-│       ├── main.go              # CLI management tool / 命令行管理工具
-│       ├── start_unix.go        # Unix Setsid helper
-│       └── start_windows.go     # Windows no-op helper
 ├── internal/
 │   ├── config.go                # Config types, load, validate, atomic holder
 │   ├── forwarder.go             # TCP/UDP send, connection pool, scene runner
