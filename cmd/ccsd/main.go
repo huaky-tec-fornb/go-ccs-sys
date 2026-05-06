@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,8 @@ var (
 	debugLog *log.Logger
 
 	configFilePath string
+	configDatPath  string
+	localIP        string
 )
 
 func main() {
@@ -55,6 +58,7 @@ func main() {
 	}
 
 	configFilePath = *configPath
+	configDatPath = strings.TrimSuffix(configFilePath, ".json") + ".dat"
 
 	dw, err := newDailyWriter(*logDir)
 	if err != nil {
@@ -65,17 +69,17 @@ func main() {
 	infoLog = log.New(io.MultiWriter(os.Stdout, dw), "", log.LstdFlags)
 	debugLog = log.New(dw, "", log.LstdFlags)
 
-	// Load or create config
-	cfg, err := internal.LoadConfig(*configPath)
+	// Load or create config (consume plaintext JSON if present)
+	cfg, err := internal.LoadAndConsumeConfig(*configPath, configDatPath)
 	if err != nil {
 		if errors.Is(err, internal.ErrConfigNotFound) {
 			cfg = internal.DefaultConfig()
 			internal.SetConfig(cfg)
-			if err := internal.SaveConfig(*configPath, cfg); err != nil {
-				infoLog.Printf("[WARN] could not save default config: %v", err)
-			} else {
-				infoLog.Printf("[INFO] created default config: %s", *configPath)
+			data, _ := json.Marshal(cfg)
+			if enc, encErr := internal.EncryptConfig(data); encErr == nil {
+				os.WriteFile(configDatPath, enc, 0644)
 			}
+			infoLog.Printf("[INFO] created default config (%s)", configDatPath)
 		} else {
 			fatalf("load config: %v", err)
 		}
@@ -83,9 +87,10 @@ func main() {
 	internal.SetConfig(cfg)
 	debugLog.Printf("config: %d rules, %d scenes", len(cfg.Rules), len(cfg.Scenes))
 
-	if localIP, err := detectLocalIP(); err != nil {
+	if ip, err := detectLocalIP(); err != nil {
 		infoLog.Printf("[WARN] detect local ip: %v", err)
 	} else {
+		localIP = ip
 		debugLog.Printf("local IP: %s", localIP)
 	}
 
@@ -115,8 +120,8 @@ func main() {
 		dispatchLoop(ctx, fwd, recvCh)
 	}()
 
-	infoLog.Printf("[STARTED] pid:%d  UDP:%d  config:%s",
-		os.Getpid(), cfg.Listen.UDPPort, *configPath)
+	infoLog.Printf("[STARTED] pid:%d  ip:%s  port:%d  config:%s",
+		os.Getpid(), localIP, cfg.Listen.UDPPort, *configPath)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -136,7 +141,7 @@ func main() {
 			switch sig {
 			case syscall.SIGHUP:
 				infoLog.Printf("[RELOAD] reloading config...")
-				newCfg, err := internal.LoadConfig(configFilePath)
+				newCfg, err := internal.LoadAndConsumeConfig(configFilePath, configDatPath)
 				if err != nil {
 					infoLog.Printf("[RELOAD] failed: %v", err)
 				} else {
@@ -182,12 +187,14 @@ func interactiveConsole(ctx context.Context, cancel context.CancelFunc) {
 			cfg := internal.GetConfig()
 			fmt.Printf("  Rules:   %d\n", len(cfg.Rules))
 			fmt.Printf("  Scenes:  %d\n", len(cfg.Scenes))
-			fmt.Printf("  TCP:     :%d\n", cfg.Listen.TCPPort)
-			fmt.Printf("  UDP:     :%d\n", cfg.Listen.UDPPort)
+			fmt.Printf("  Port:    %d\n", cfg.Listen.UDPPort)
+			if localIP != "" {
+				fmt.Printf("  IP:      %s\n", localIP)
+			}
 			fmt.Printf("  PID:     %d\n\n", os.Getpid())
 
 		case "reload", "r":
-			newCfg, err := internal.LoadConfig(configFilePath)
+			newCfg, err := internal.LoadAndConsumeConfig(configFilePath, configDatPath)
 			if err != nil {
 				fmt.Printf("  FAILED: %v\n\n", err)
 			} else {
@@ -224,9 +231,12 @@ func printBanner() {
 	fmt.Println("  +------------------------------------+")
 	fmt.Println("  |      CCS  Central Control          |")
 	fmt.Println("  +------------------------------------+")
-	fmt.Printf("  |  UDP:%-4d                         |\n", cfg.Listen.UDPPort)
+	fmt.Printf("  |  Port: %-4d                       |\n", cfg.Listen.UDPPort)
+	if localIP != "" {
+		fmt.Printf("  |  IP:   %-15s              |\n", localIP)
+	}
 	fmt.Printf("  |  Rules:%-4d  Scenes:%-4d           |\n", len(cfg.Rules), len(cfg.Scenes))
-	fmt.Printf("  |  PID: %-5d                        |\n", os.Getpid())
+	fmt.Printf("  |  PID:   %-5d                      |\n", os.Getpid())
 	fmt.Println("  +------------------------------------+")
 	printHelp()
 }
@@ -298,7 +308,7 @@ func handleMessage(ctx context.Context, fwd *internal.Forwarder, msg internal.Ra
 		if internal.Match(msg.Data, rule.Match) {
 			infoLog.Printf("[MATCH] rule %q from %s -> %s:%d [%s]", rule.Match, msg.SrcAddr, rule.IP, rule.Port, hexStr)
 			go func(r internal.Rule) {
-				if err := fwd.Forward(r, msg.SrcAddr); err != nil {
+				if err := fwd.Forward(r); err != nil {
 					infoLog.Printf("[ERROR] forward %s:%d: %v", r.IP, r.Port, err)
 				}
 			}(rule)

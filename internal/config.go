@@ -1,6 +1,10 @@
 package internal
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +17,6 @@ import (
 // --- Types ---
 
 type ListenConfig struct {
-	TCPPort int `json:"tcp_port"`
 	UDPPort int `json:"udp_port"`
 }
 
@@ -64,7 +67,6 @@ func GetConfig() *Config {
 func DefaultConfig() *Config {
 	cfg := &Config{
 		Listen: &ListenConfig{
-			TCPPort: 7789,
 			UDPPort: 7788,
 		},
 		Rules:  []Rule{},
@@ -109,9 +111,6 @@ func (c *Config) applyDefaults() {
 	if c.Listen == nil {
 		c.Listen = &ListenConfig{}
 	}
-	if c.Listen.TCPPort == 0 {
-		c.Listen.TCPPort = 7789
-	}
 	if c.Listen.UDPPort == 0 {
 		c.Listen.UDPPort = 7788
 	}
@@ -149,9 +148,6 @@ func (c *Config) Validate() error {
 		}
 	}
 	if c.Listen != nil {
-		if c.Listen.TCPPort < 0 || c.Listen.TCPPort > 65535 {
-			return errors.New("listen.tcp_port out of range")
-		}
 		if c.Listen.UDPPort < 0 || c.Listen.UDPPort > 65535 {
 			return errors.New("listen.udp_port out of range")
 		}
@@ -222,4 +218,110 @@ func DecodeString(s string) ([]byte, error) {
 		return b, nil
 	}
 	return []byte(s), nil
+}
+
+// --- AES-256-GCM encrypt / decrypt ---
+
+// deriveKey produces a 32-byte AES-256 key from an obfuscated seed.
+func deriveKey() []byte {
+	// XOR-obfuscated seed — no plaintext key in binary
+	obf := []byte{
+		0xc9, 0xc9, 0xd9, 0x87, 0xc9, 0xc5, 0xc4, 0xcc, 0xc3, 0xcd,
+		0x87, 0xcf, 0xc4, 0xc9, 0x87, 0xdc, 0x9b,
+	}
+	seed := make([]byte, len(obf))
+	for i, b := range obf {
+		seed[i] = b ^ 0xAA
+	}
+	h := sha256.Sum256(seed)
+	return h[:]
+}
+
+// EncryptConfig encrypts plaintext with AES-256-GCM using a random nonce.
+// Returns nonce prepended to ciphertext: [12-byte nonce][ciphertext].
+func EncryptConfig(plaintext []byte) ([]byte, error) {
+	key := deriveKey()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("aes: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("gcm: %w", err)
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("nonce: %w", err)
+	}
+	return gcm.Seal(nonce, nonce, plaintext, nil), nil
+}
+
+// decryptConfig decrypts data produced by encryptConfig.
+func decryptConfig(data []byte) ([]byte, error) {
+	key := deriveKey()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("aes: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("gcm: %w", err)
+	}
+	ns := gcm.NonceSize()
+	if len(data) < ns {
+		return nil, errors.New("ciphertext too short")
+	}
+	nonce, ciphertext := data[:ns], data[ns:]
+	return gcm.Open(nil, nonce, ciphertext, nil)
+}
+
+// --- LoadAndConsumeConfig ---
+
+// LoadAndConsumeConfig loads config, preferring the plaintext JSON file.
+// If jsonPath exists it is read, encrypted to datPath, and deleted.
+// Otherwise the encrypted datPath is read. Returns ErrConfigNotFound if
+// neither exists.
+func LoadAndConsumeConfig(jsonPath, datPath string) (*Config, error) {
+	if _, err := os.Stat(jsonPath); err == nil {
+		cfg, err := LoadConfig(jsonPath)
+		if err != nil {
+			return nil, err
+		}
+		data, err := json.Marshal(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("marshal config: %w", err)
+		}
+		enc, err := EncryptConfig(data)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt config: %w", err)
+		}
+		if err := os.WriteFile(datPath, enc, 0644); err != nil {
+			return nil, fmt.Errorf("write encrypted config: %w", err)
+		}
+		if err := os.Remove(jsonPath); err != nil {
+			return nil, fmt.Errorf("remove plaintext config: %w", err)
+		}
+		return cfg, nil
+	}
+
+	enc, err := os.ReadFile(datPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrConfigNotFound
+		}
+		return nil, fmt.Errorf("read encrypted config: %w", err)
+	}
+	plain, err := decryptConfig(enc)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt config: %w", err)
+	}
+	var cfg Config
+	if err := json.Unmarshal(plain, &cfg); err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	cfg.applyDefaults()
+	return &cfg, nil
 }

@@ -22,7 +22,7 @@ func NewForwarder() *Forwarder {
 }
 
 // Forward sends a rule's data to its target as raw bytes.
-func (f *Forwarder) Forward(rule Rule, srcAddr string) error {
+func (f *Forwarder) Forward(rule Rule) error {
 	dataBytes, err := DecodeString(rule.Data)
 	if err != nil {
 		return fmt.Errorf("decode data: %w", err)
@@ -49,14 +49,14 @@ func (f *Forwarder) SendTCP(ip string, port int, data []byte) error {
 
 	conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if _, err := conn.Write(data); err != nil {
-		f.pool.Delete(addr)
+		f.removeConn(addr, conn)
 		conn, err = f.getOrDial(addr)
 		if err != nil {
 			return fmt.Errorf("reconnect failed: %w", err)
 		}
 		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err := conn.Write(data); err != nil {
-			f.pool.Delete(addr)
+			f.removeConn(addr, conn)
 			return fmt.Errorf("write failed after reconnect: %w", err)
 		}
 	}
@@ -110,6 +110,13 @@ func (f *Forwarder) getOrDial(addr string) (*net.TCPConn, error) {
 	conn.SetKeepAlivePeriod(30 * time.Second)
 	f.pool.Store(addr, conn)
 	return conn, nil
+}
+
+// removeConn closes conn and removes it from the pool only if the pool
+// still holds this exact connection (avoiding races with concurrent reconnects).
+func (f *Forwarder) removeConn(addr string, conn *net.TCPConn) {
+	f.pool.CompareAndDelete(addr, conn)
+	conn.Close()
 }
 
 // connHealthy checks if a TCP connection is alive via non-blocking read.

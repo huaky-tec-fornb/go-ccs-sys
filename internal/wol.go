@@ -1,10 +1,6 @@
 package internal
 
-import (
-	"bytes"
-	"encoding/hex"
-	"net"
-)
+import "net"
 
 // BuildMagicPacket creates a 102-byte WOL magic packet for the given MAC.
 // Format: 6 bytes of 0xFF + 16 repetitions of the 6-byte MAC address.
@@ -49,21 +45,4 @@ func SendWOL(macStr, broadcast string) error {
 
 	_, err = conn.Write(packet)
 	return err
-}
-
-// HexDump returns a hex dump of data for logging (uppercase, space-separated).
-func HexDump(data []byte) string {
-	if len(data) == 0 {
-		return ""
-	}
-	buf := &bytes.Buffer{}
-	buf.Grow(len(data) * 3)
-	for i, b := range data {
-		if i > 0 {
-			buf.WriteByte(' ')
-		}
-		h := hex.EncodeToString([]byte{b})
-		buf.WriteString(h)
-	}
-	return buf.String()
 }

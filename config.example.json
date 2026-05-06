@@ -1,33 +1,72 @@
 {
   "listen": {
-    "tcp_port": 7789,
     "udp_port": 7788
   },
+
+  "_comment": "=== 规则示例 (rules) ===",
   "rules": [
     {
-      "match": "proj_on",
-      "type": "tcp",
+      "_comment": "纯文本 UDP 转发 — 收到 'power_on_pc' 发原始十六进制指令",
+      "match": "power_on_pc",
+      "type": "udp",
       "ip": "192.168.1.100",
-      "port": 8899,
-      "data": "hex:AA0201"
+      "port": 7777,
+      "data": "hex:FF 2E AA B1 B7 FF"
     },
     {
-      "match": "power_on",
+      "_comment": "纯文本 UDP 转发",
+      "match": "power_off_pc",
       "type": "udp",
-      "ip": "192.168.1.101",
-      "port": 6000,
-      "data": "hello"
+      "ip": "192.168.1.100",
+      "port": 7777,
+      "data": "hex:FF 2E BB C1 D8 00"
+    },
+    {
+      "_comment": "TCP 十六进制指令 — 投影仪切换到 HDMI1",
+      "match": "projector_hdmi1",
+      "type": "tcp",
+      "ip": "192.168.1.50",
+      "port": 7142,
+      "data": "hex:02 03 00 00 00 01 06"
+    },
+    {
+      "_comment": "纯文本 data — 直接发送 'UP' 字符串",
+      "match": "screen_up",
+      "type": "udp",
+      "ip": "192.168.1.60",
+      "port": 5000,
+      "data": "UP"
+    },
+    {
+      "_comment": "纯文本 data — 直接发送 'DOWN' 字符串",
+      "match": "screen_down",
+      "type": "udp",
+      "ip": "192.168.1.60",
+      "port": 5000,
+      "data": "DOWN"
     }
   ],
+
+  "_comment2": "=== 场景示例 (scenes) ===",
   "scenes": [
     {
-      "match": "WAKEUP",
+      "_comment": "开会：唤醒电脑 → 等3秒 → 投影仪切HDMI1 → 等500ms → 降幕布",
+      "match": "start_meeting",
       "steps": [
-        {"type": "wol", "mac": "AA:BB:CC:DD:EE:FF"},
-        {"type": "wol", "mac": "11:22:33:44:55:66"},
-        {"type": "wait", "ms": 10000},
-        {"type": "tcp", "ip": "192.168.1.100", "port": 8899, "data": "hex:AABBCCDD"},
-        {"type": "udp", "ip": "192.168.1.101", "port": 7788, "data": "ready"}
+        {"type": "wol",   "mac": "AA:BB:CC:DD:EE:FF"},
+        {"type": "wait",  "ms": 3000},
+        {"type": "tcp",   "ip": "192.168.1.50", "port": 7142, "data": "hex:02 03 00 00 00 01 06"},
+        {"type": "wait",  "ms": 500},
+        {"type": "udp",   "ip": "192.168.1.60", "port": 5000, "data": "DOWN"}
+      ]
+    },
+    {
+      "_comment": "散会：升幕布 → 等1秒 → 关机",
+      "match": "end_meeting",
+      "steps": [
+        {"type": "udp",   "ip": "192.168.1.60", "port": 5000, "data": "UP"},
+        {"type": "wait",  "ms": 1000},
+        {"type": "udp",   "ip": "192.168.1.100", "port": 7777, "data": "hex:FF 2E BB C1 D8 00"}
       ]
     }
   ]

@@ -11,11 +11,20 @@ A lightweight relay/forwarding hub written in Go (zero external dependencies). C
 ```
 Client (UDP) ──→ ccsd (:7788) ──→ Target Device (TCP/UDP)
                        │
-                config.json (hot-reload)
+                config.dat (encrypted, AES-256-GCM)
+                       │
+                config.json (one-time bootstrap, auto-deleted after load)
 ```
 
 - **ccsd** — daemon: listens on UDP, matches incoming data against rules/scenes, forwards to targets (TCP/UDP); interactive console when launched in a real terminal.
-- **config.json** — JSON configuration file (auto-created on first run).
+- **config.json** — plaintext bootstrap file. Placed manually, consumed on next start/reload (encrypted to `config.dat`, then deleted).
+- **config.dat** — AES-256-GCM encrypted config storage. No plaintext rules on disk at runtime.
+
+---
+
+- **ccsd** — 守护进程：监听 UDP，匹配规则/场景，转发至目标设备；在真实终端中启动时提供交互控制台。
+- **config.json** — 明文引导文件。手动放置，下次启动/重载时被消费（加密写入 `config.dat` 后删除）。
+- **config.dat** — AES-256-GCM 加密存储。运行时磁盘上不保留明文规则。
 
 ---
 
@@ -25,13 +34,22 @@ Client (UDP) ──→ ccsd (:7788) ──→ Target Device (TCP/UDP)
 # Build / 编译
 go build -o build/ccsd ./cmd/ccsd
 
-# Run / 运行
+# 1. Create a config.json next to the binary / 在可执行文件旁创建 config.json
+# 2. Run / 运行
 ./build/ccsd
 ```
 
-On first run, a default `config.json` is created automatically. Double-click `ccsd` to launch with interactive console.
+On first run with a `config.json`, it is consumed immediately: encrypted to `config.dat` and deleted. If neither file exists, a default config (empty rules, UDP :7788) is created and stored encrypted as `config.dat`.
 
-首次运行会自动创建默认 `config.json`。双击 `ccsd` 即可启动并打开交互控制台。
+首次运行如果有 `config.json`，会被立即消费：加密写入 `config.dat` 然后删除。如果两个文件都不存在，会创建默认配置（空规则，UDP :7788）并加密存储为 `config.dat`。
+
+### CLI Flags / 命令行参数
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-c` | `<exe_dir>/config.json` | Config file path / 配置文件路径 |
+| `-l` | `<exe_dir>/log/` | Log directory / 日志目录 |
+| `-p` | `<exe_dir>/ccsd.pid` | PID file path / PID 文件路径 |
 
 ---
 
@@ -51,23 +69,29 @@ GOOS=linux   GOARCH=amd64  go build -o build/ccsd_linux_amd64    ./cmd/ccsd
 
 ## Configuration File / 配置文件 (config.json)
 
+Place `config.json` next to the binary. It is read on startup and on reload (`SIGHUP` or console `reload` command), then encrypted to `config.dat` and deleted. To update config, place a new `config.json` and reload.
+
+将 `config.json` 放在可执行文件旁。启动或重载时（`SIGHUP` 或控制台 `reload` 命令）读取，加密存入 `config.dat` 后删除。要更新配置，放置新的 `config.json` 然后重载即可。
+
+> **Note:** `_comment` fields in JSON are ignored by the parser — use them for human-readable annotations.
+> **注意：** JSON 中的 `_comment` 字段会被解析器忽略——可用于给人看的注释。
+
 ### Top-level fields / 顶层字段
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `listen` | object | no | Local listen ports / 本地监听端口 (defaults: TCP 7789, UDP 7788) |
+| `listen` | object | no | Local listen port / 本地监听端口 (default: UDP 7788) |
 | `rules` | array | no | Forwarding rules / 转发规则列表 |
 | `scenes` | array | no | Scene (multi-step) triggers / 场景（多步骤）触发器列表 |
 
-### `listen` — Local Listen Ports / 本地监听端口
+### `listen` — Local Listen Port / 本地监听端口
 
-ccsd listens on UDP only for incoming commands. The `tcp_port` field is kept for backward compatibility but no longer used for inbound listening.
+ccsd listens on UDP only for incoming commands.
 
-ccsd 仅通过 UDP 监听接收指令。`tcp_port` 字段保留用于向后兼容，但不再用于入站监听。
+ccsd 仅通过 UDP 监听接收指令。
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `tcp_port` | int (1–65535) | no | 7789 | (deprecated) 已弃用 |
 | `udp_port` | int (1–65535) | no | 7788 | UDP listen port / UDP 监听端口 |
 
 ### `rules` — Forwarding Rules / 转发规则
@@ -169,37 +193,60 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
 
 ## Example Configuration / 配置示例
 
+See `config.example.json` for a full annotated example. Below is a minimal excerpt:
+
+完整注释示例见 `config.example.json`。以下为精简摘录：
+
 ```json
 {
   "listen": {
-    "tcp_port": 7789,
     "udp_port": 7788
   },
   "rules": [
     {
-      "match": "proj_on",
-      "type": "tcp",
+      "_comment": "Send hex power-on command via UDP / 通过 UDP 发送十六进制开机指令",
+      "match": "power_on_pc",
+      "type": "udp",
       "ip": "192.168.1.100",
-      "port": 8899,
-      "data": "hex:AA0201"
+      "port": 7777,
+      "data": "hex:FF 2E AA B1 B7 FF"
     },
     {
-      "match": "power_on",
+      "_comment": "Plain text UDP / 纯文本 UDP 转发",
+      "match": "screen_up",
       "type": "udp",
-      "ip": "192.168.1.101",
-      "port": 6000,
-      "data": "hello"
+      "ip": "192.168.1.60",
+      "port": 5000,
+      "data": "UP"
+    },
+    {
+      "_comment": "TCP hex command to projector / TCP 十六进制投影仪指令",
+      "match": "projector_hdmi1",
+      "type": "tcp",
+      "ip": "192.168.1.50",
+      "port": 7142,
+      "data": "hex:02 03 00 00 00 01 06"
     }
   ],
   "scenes": [
     {
-      "match": "WAKEUP",
+      "_comment": "Meeting start: WOL → wait 3s → projector → lower screen / 开会：网络唤醒 → 等3秒 → 投影仪 → 降幕布",
+      "match": "start_meeting",
       "steps": [
-        {"type": "wol", "mac": "AA:BB:CC:DD:EE:FF"},
-        {"type": "wol", "mac": "11:22:33:44:55:66"},
-        {"type": "wait", "ms": 10000},
-        {"type": "tcp", "ip": "192.168.1.100", "port": 8899, "data": "hex:AABBCCDD"},
-        {"type": "udp", "ip": "192.168.1.101", "port": 7788, "data": "ready"}
+        {"type": "wol",   "mac": "AA:BB:CC:DD:EE:FF"},
+        {"type": "wait",  "ms": 3000},
+        {"type": "tcp",   "ip": "192.168.1.50", "port": 7142, "data": "hex:02 03 00 00 00 01 06"},
+        {"type": "wait",  "ms": 500},
+        {"type": "udp",   "ip": "192.168.1.60", "port": 5000, "data": "DOWN"}
+      ]
+    },
+    {
+      "_comment": "Meeting end: raise screen → wait 1s → power off / 散会：升幕布 → 等1秒 → 关机",
+      "match": "end_meeting",
+      "steps": [
+        {"type": "udp",   "ip": "192.168.1.60", "port": 5000, "data": "UP"},
+        {"type": "wait",  "ms": 1000},
+        {"type": "udp",   "ip": "192.168.1.100", "port": 7777, "data": "hex:FF 2E BB C1 D8 00"}
       ]
     }
   ]
@@ -208,9 +255,8 @@ Matching is **exact byte comparison** (`bytes.Equal`) against the UTF-8 bytes of
 
 This config:
 - Listens on UDP 7788 / 监听 UDP 7788
-- Rule 1: on `proj_on`, sends raw bytes `AA 02 01` via TCP to `192.168.1.100:8899`
-- Rule 2: on `power_on`, sends plain text `hello` via UDP to `192.168.1.101:6000`
-- Scene 1: on `WAKEUP` — wakes two PCs, waits 10s, sends TCP command, then UDP notification
+- 5 rules: hex UDP commands, plain-text UDP, TCP hex for projector / 5 条规则：十六进制 UDP 指令、纯文本 UDP、TCP 十六进制投影仪指令
+- 2 scenes: `start_meeting` (WOL + projector + screen down) and `end_meeting` (screen up + power off) / 2 个场景：开会（唤醒+投影仪+降幕布）和散会（升幕布+关机）
 
 ---
 
@@ -224,14 +270,15 @@ When ccsd is launched in a real terminal (double-click or `./ccsd`), it opens an
   +------------------------------------+
   |      CCS  Central Control          |
   +------------------------------------+
-  |  UDP:7788                          |
-  |  Rules:2     Scenes:1              |
-  |  PID: 12345                        |
+  |  Port: 7788                        |
+  |  IP:   192.168.1.5                 |
+  |  Rules:5     Scenes:2              |
+  |  PID:   12345                      |
   +------------------------------------+
 
   Commands:
     status, s     Show status
-    reload, r     Reload config
+    reload, r     Reload config (consume new config.json if present)
     stop, q       Stop daemon
     clear         Clear screen
     help, ?       Show this help
@@ -241,8 +288,8 @@ ccs>
 
 | Command | Alias | Action |
 |---------|-------|--------|
-| `status` | `s` | Show rules/scenes count, ports, PID / 显示规则/场景数量、端口、进程号 |
-| `reload` | `r` | Hot-reload config.json / 热重载配置文件 |
+| `status` | `s` | Show rules/scenes count, port, IP, PID / 显示规则/场景数量、端口、IP、进程号 |
+| `reload` | `r` | Hot-reload config (consume new config.json if present; else read config.dat) / 热重载配置（有新 config.json 则消费；否则读 config.dat） |
 | `stop`, `quit`, `exit` | `q` | Graceful shutdown / 优雅退出 |
 | `clear` | `cls` | Clear screen / 清屏 |
 | `help` | `h`, `?` | Show help / 显示帮助 |
@@ -266,28 +313,46 @@ Daily log files: `ccsd-2026-05-02.log`, auto-cleaned after 1 month.
 
 ## How It Works / 工作原理
 
-### 1. Receive / 接收
+### 1. Config Loading / 配置加载
+
+On startup or reload (`SIGHUP` / `reload` command), the system checks in order:
+
+1. **`config.json` exists** — Read JSON → validate → encrypt with AES-256-GCM → write `config.dat` → **delete** `config.json` → activate
+2. **Only `config.dat` exists** — Read → decrypt → validate → activate
+3. **Neither exists** — Create default config (empty rules, UDP :7788) → encrypt to `config.dat` → activate
+
+This ensures plaintext rules never persist on disk at runtime.
+
+启动或重载时（`SIGHUP` / `reload` 命令），按以下顺序加载：
+
+1. **`config.json` 存在** — 读取 JSON → 验证 → AES-256-GCM 加密 → 写入 `config.dat` → **删除** `config.json` → 激活
+2. **仅 `config.dat` 存在** — 读取 → 解密 → 验证 → 激活
+3. **都不存在** — 创建默认配置（空规则，UDP :7788）→ 加密写入 `config.dat` → 激活
+
+这确保了明文规则不会在运行时保留在磁盘上。
+
+### 2. Receive / 接收
 ccsd listens on the configured UDP port. Incoming data is read into a buffered channel (capacity 256).
 
 ccsd 在配置的 UDP 端口上监听，收到的数据读入缓冲通道（容量 256）。
 
-### 2. Match / 匹配
+### 3. Match / 匹配
 Each incoming message is compared against all rules and scenes. Matching is plain-text only — incoming bytes are compared directly against the UTF-8 bytes of the `match` string (`bytes.Equal`). Both rules and scenes match independently — a single message can trigger multiple rules AND multiple scenes.
 
 每条收到的消息会与所有规则和场景进行比对。匹配仅支持纯文本——传入字节直接与 `match` 字符串的 UTF-8 字节比对。规则和场景独立匹配 —— 一条消息可以同时触发多条规则和多个场景。
 
-### 3. Forward (Rule) / 转发（规则）
+### 4. Forward (Rule) / 转发（规则）
 Data is decoded (plain text or `hex:` prefix) and sent as raw bytes to the target via TCP or UDP.
 
 数据解码后（纯文本或 `hex:` 前缀）以原始字节通过 TCP/UDP 发送到目标。
 
-- **TCP**: connections are pooled (`sync.Map` + mutex), tested with non-blocking reads before reuse, and protected by TCP KeepAlive (30s). On write failure, the bad connection is discarded and a fresh one is dialed for retry.
-  TCP 连接池化（`sync.Map` + 互斥锁），复用前通过非阻塞 read 检测健康状态，并启用了 TCP KeepAlive（30 秒）。写入失败时丢弃坏连接并重新拨号重试。
+- **TCP**: connections are pooled (`sync.Map` + mutex), tested with non-blocking reads before reuse, and protected by TCP KeepAlive (30s). On write failure, the bad connection is discarded (via `CompareAndDelete`) and a fresh one is dialed for retry.
+  TCP 连接池化（`sync.Map` + 互斥锁），复用前通过非阻塞 read 检测健康状态，并启用了 TCP KeepAlive（30 秒）。写入失败时通过 `CompareAndDelete` 安全丢弃坏连接并重新拨号重试。
 
 - **UDP**: stateless send with up to 3 retries (100ms apart) on dial or write failure.
   无状态发送，拨号或写入失败时最多重试 3 次（间隔 100ms）。
 
-### 4. Scene Execution / 场景执行
+### 5. Scene Execution / 场景执行
 Scene steps run sequentially in a goroutine. Each step type executes:
 - **wol**: builds 102-byte magic packet, sends via UDP broadcast
 - **wait**: `time.Sleep`
@@ -302,15 +367,32 @@ Failed steps are logged; remaining steps still execute.
 
 步骤失败会记录日志，后续步骤仍会继续执行。
 
-### 5. Hot Reload / 热重载
-Config is stored in `atomic.Value`. On SIGHUP (or `reload` console command), the config file is re-parsed and atomically swapped. No connections are dropped.
+### 6. Hot Reload / 热重载
+Config is stored in `atomic.Value`. On SIGHUP (or `reload` console command), the config is reloaded and atomically swapped. If a new `config.json` is present, it is consumed (encrypted → stored → deleted). No connections are dropped.
 
-配置存储在 `atomic.Value` 中。收到 SIGHUP（或控制台 `reload` 命令）时，重新解析配置文件并原子替换。不会断开已有连接。
+配置存储在 `atomic.Value` 中。收到 SIGHUP（或控制台 `reload` 命令）时，重新加载配置并原子替换。如果有新 `config.json`，会被消费（加密→存储→删除）。不会断开已有连接。
 
-### 6. Shutdown / 关闭
+### 7. Shutdown / 关闭
 SIGINT/SIGTERM, console `stop` command, or closing the terminal window all trigger graceful shutdown: close the UDP listener, drain the receive channel, close all pooled TCP connections, wait for goroutines.
 
 SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅关闭：关闭 UDP 监听器、排空接收通道、关闭所有池化 TCP 连接、等待 goroutine 退出。
+
+---
+
+## Encrypted Storage / 加密存储
+
+Config is stored on disk using AES-256-GCM encryption. The key is derived from an obfuscated internal seed via SHA-256.
+
+配置文件以 AES-256-GCM 加密存储在磁盘上。密钥通过 SHA-256 从混淆的内部种子派生。
+
+| File | Format | Persistence |
+|------|--------|-------------|
+| `config.json` | Plaintext JSON / 明文 JSON | Temporary — deleted after load / 临时——加载后删除 |
+| `config.dat` | `[12-byte random nonce][AES-256-GCM ciphertext]` | Persistent / 持久化 |
+
+To update rules: place a new `config.json`, then start ccsd or trigger a reload. The JSON is consumed and deleted immediately.
+
+更新规则：放置新的 `config.json`，然后启动 ccsd 或触发重载。JSON 会被立即消费并删除。
 
 ---
 
@@ -318,6 +400,7 @@ SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅�
 
 ### macOS / Linux
 - TTY detection via `TIOCGETA` (macOS) / `TCGETS` (Linux) ioctl
+- On fatal errors, pauses for Enter before exit (so the user can read the message)
 
 ### Windows
 - Double-click `ccsd.exe` to launch with interactive console
@@ -330,19 +413,20 @@ SIGINT/SIGTERM、控制台 `stop` 命令、或关闭终端窗口均触发优雅�
 
 ```
 go-ccs-sys/
-├── cmd/
-│   ├── ccsd/
-│   │   ├── main.go              # Daemon core / 守护进程核心
-│   │   ├── term_darwin.go       # macOS TTY detection
-│   │   ├── term_linux.go        # Linux TTY detection
-│   │   └── term_windows.go      # Windows TTY detection
+├── cmd/ccsd/
+│   ├── main.go                    # Daemon core / 守护进程核心
+│   ├── term_darwin.go             # macOS TTY detection
+│   ├── term_linux.go              # Linux TTY detection
+│   └── term_windows.go            # Windows TTY detection
 ├── internal/
-│   ├── config.go                # Config types, load, validate, atomic holder
-│   ├── forwarder.go             # TCP/UDP send, connection pool, scene runner
-│   ├── matcher.go               # Byte-level exact matching
-│   └── wol.go                   # Wake-on-LAN magic packet
-├── config.example.json          # Example configuration / 示例配置
-├── go.mod                       # Go module definition
+│   ├── config.go                  # Config types, load/save/validate, AES-256-GCM encrypt/decrypt, atomic holder
+│   ├── forwarder.go               # TCP/UDP send, connection pool (CompareAndDelete), scene runner
+│   ├── matcher.go                 # Byte-level exact matching
+│   ├── wol.go                     # Wake-on-LAN magic packet
+│   └── internal_test.go           # Unit tests / 单元测试
+├── build/                         # Prebuilt binaries / 预编译二进制文件
+├── config.example.json            # Annotated example configuration / 注释示例配置
+├── go.mod
 └── README.md
 ```
 
